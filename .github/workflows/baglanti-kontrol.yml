@@ -1,0 +1,53 @@
+name: Buffer ve Cloudinary kontrolü
+on:
+  workflow_dispatch:
+permissions: {}
+jobs:
+  kontrol:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Buffer ve Cloudinary erişimini doğrula
+        env:
+          BUFFER_API_KEY: ${{ secrets.BUFFER_API_KEY }}
+          CLOUDINARY_CLOUD_NAME: ${{ secrets.CLOUDINARY_CLOUD_NAME }}
+          CLOUDINARY_API_KEY: ${{ secrets.CLOUDINARY_API_KEY }}
+          CLOUDINARY_API_SECRET: ${{ secrets.CLOUDINARY_API_SECRET }}
+        run: |
+          python3 - <<'PY'
+          import base64, http.client, json, os
+          def get_json(host, path, auth, data=None):
+              headers = {"Authorization": auth, "Content-Type": "application/json"}
+              conn = http.client.HTTPSConnection(host, timeout=20)
+              try:
+                  conn.request("POST" if data else "GET", path, data, headers)
+                  response = conn.getresponse()
+                  if response.status != 200:
+                      return {}
+                  return json.load(response)
+              finally:
+                  conn.close()
+
+          def buffer():
+              query = "query { account { organizations { id } } }"
+              data = json.dumps({"query": query})
+              result = get_json("api.buffer.com", "/", "Bearer " + os.environ["BUFFER_API_KEY"], data)
+              return not result.get("errors") and bool(result["data"]["account"]["organizations"])
+
+          def cloudinary():
+              cloud = os.environ["CLOUDINARY_CLOUD_NAME"]
+              pair = os.environ["CLOUDINARY_API_KEY"] + ":" + os.environ["CLOUDINARY_API_SECRET"]
+              auth = "Basic " + base64.b64encode(pair.encode()).decode()
+              result = get_json("api.cloudinary.com", "/v1_1/" + cloud + "/ping", auth)
+              return result.get("status") == "ok"
+
+          success = True
+          for name, test in [("Buffer", buffer), ("Cloudinary", cloudinary)]:
+              try:
+                  ok = test()
+              except Exception:
+                  ok = False
+              print(name, "OK" if ok else "FAILED")
+              success = success and ok
+          raise SystemExit(0 if success else 1)
+          PY
