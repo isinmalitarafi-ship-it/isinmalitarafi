@@ -1,0 +1,57 @@
+name: Buffer kanal kontrolu
+on:
+  workflow_dispatch:
+permissions: {}
+jobs:
+  channels:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Verify connected channels without posting
+        env:
+          BUFFER_API_KEY: ${{ secrets.BUFFER_API_KEY }}
+        run: |
+          python3 - <<'PY'
+          import os, json, http.client, hashlib, re
+          targets = {
+              "twitter": "ae569e7bf0f2b442e2e6497985ede97c36723e50170ab0f55b545c7c7f040671",
+              "pinterest": "aca94ebf819c1d3118b90a45eade80c989702c030f96c67aeb17a529f2ed6132",
+              "tiktok": "d0a019ecb1e268cc3b9b219c007bdd323348192dacc305d50e238c609461348d"
+          }
+          def query(q):
+              conn = http.client.HTTPSConnection("api.buffer.com", timeout=20)
+              try:
+                  headers = {"Authorization": "Bearer " + os.environ["BUFFER_API_KEY"], "Content-Type": "application/json"}
+                  conn.request("POST", "/", json.dumps({"query": "query " + q}), headers)
+                  response = conn.getresponse()
+                  if response.status != 200:
+                      raise ValueError()
+                  result = json.load(response)
+                  if result.get("errors"):
+                      raise ValueError()
+                  return result["data"]
+              finally:
+                  conn.close()
+          try:
+              found = {}
+              for org in query("{account{organizations{id}}}")["account"]["organizations"]:
+                  if not re.fullmatch("[a-zA-Z0-9_-]+", org["id"]):
+                      raise ValueError()
+                  data = query('{channels(input:{organizationId:"' + org["id"] + '"}){id service isDisconnected isLocked isQueuePaused allowedActions}}')
+                  for c in data["channels"]:
+                      kind = c["service"]
+                      if targets.get(kind) != hashlib.sha256(c["id"].encode()).hexdigest():
+                          continue
+                      found[kind] = "CONNECTED"
+                      if c["isDisconnected"] or c["isLocked"] or c["isQueuePaused"]:
+                          found[kind] = "INACTIVE"
+                      elif "scheduleUpdates" not in c["allowedActions"]:
+                          found[kind] = "REVIEW_PERMISSIONS"
+              for key in targets:
+                  print(key, found.get(key, "NOT_FOUND"))
+              ok = all(found.get(key) == "CONNECTED" for key in targets)
+          except Exception:
+              print("Channel check unavailable")
+              ok = False
+          raise SystemExit(0 if ok else 1)
+          PY
